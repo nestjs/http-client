@@ -240,6 +240,43 @@ describe('HttpClientModule', () => {
     expect(created).toBe(2);
   });
 
+  it('creates an interceptor again when it could not be created during startup', async () => {
+    let attempts = 0;
+
+    @Injectable()
+    class FlakyInterceptor implements HttpClientInterceptor {
+      constructor() {
+        if (++attempts === 1) throw new Error('not ready');
+      }
+      intercept(req: HttpRequest, next: HttpHandler) {
+        req.headers.set('x-interceptor', String(attempts));
+        return next(req);
+      }
+    }
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        HttpClientModule.register({
+          baseUrl: server.url,
+          interceptors: [FlakyInterceptor],
+        }),
+      ],
+      providers: [
+        {
+          provide: 'STARTUP',
+          inject: [HttpClient],
+          useFactory: (http: HttpClient) =>
+            http.get('/').catch((error: Error) => error.message),
+        },
+      ],
+    }).compile();
+    await moduleRef.init();
+
+    const res = await moduleRef.get(HttpClient).get<Echo>('/');
+    expect(moduleRef.get('STARTUP')).toBe('not ready');
+    expect(res.data.headers['x-interceptor']).toBe('2');
+  });
+
   it('applies forRoot() defaults to every client; global interceptors run first', async () => {
     const order: string[] = [];
     const moduleRef = await Test.createTestingModule({
