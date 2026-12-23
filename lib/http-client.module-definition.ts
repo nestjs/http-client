@@ -252,11 +252,14 @@ function createClientProvider(token: string | typeof HttpClient): Provider {
         defaults && { ...defaults, interceptors: root?.entries },
         { ...options, interceptors },
       );
+      const created: CreatedInterceptors = new Map();
       // A forRoot() class is created in that module's scope, which sees its `imports`
-      return createHttpClient(merged, (type) =>
+      return createHttpClient(merged, (type, index) =>
         resolveInterceptor(
           root?.classes.has(type) ? root.moduleRef : moduleRef,
           type,
+          index,
+          created,
         ),
       );
     },
@@ -302,6 +305,9 @@ function pickInterceptors(
   return fromFactory as InterceptorInstance[];
 }
 
+/** The interceptors a client instantiated itself, by their position in `interceptors`. */
+type CreatedInterceptors = Map<number, Promise<HttpClientInterceptor>>;
+
 /**
  * Called from `onModuleInit` (or on the first request when the app was never
  * initialized, e.g. a bare `compile()` in a test), once every provider exists,
@@ -309,15 +315,24 @@ function pickInterceptors(
  * an existing provider anywhere in the app (singleton, lifecycle hooks);
  * otherwise instantiates the class in the scope of the module that registered
  * it (the client's, or `forRoot()`'s), which sees that module's `imports` and
- * global modules.
+ * global modules. A request sent during startup calls it earlier, and
+ * `onModuleInit` again: an instance created here is kept in `created`.
  */
 export async function resolveInterceptor(
   moduleRef: ModuleRef,
   type: Type<HttpClientInterceptor>,
+  index: number,
+  created: CreatedInterceptors,
 ): Promise<HttpClientInterceptor> {
   try {
     return moduleRef.get(type, { strict: false });
   } catch {
-    return moduleRef.create(type);
+    let instance = created.get(index);
+    if (!instance) {
+      instance = moduleRef.create(type);
+      created.set(index, instance);
+      instance.catch(() => created.delete(index));
+    }
+    return instance;
   }
 }

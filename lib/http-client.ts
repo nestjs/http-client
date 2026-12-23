@@ -78,8 +78,10 @@ export interface HttpMethodCall<O extends object = HttpRequestOptions> {
   <T = unknown>(url: string, options?: O): Promise<HttpResponse<T>>;
 }
 
+/** `index` is the position in `interceptors`, where a class may be listed twice. */
 type InterceptorResolver = (
   type: Type<HttpClientInterceptor>,
+  index: number,
 ) => HttpClientInterceptor | Promise<HttpClientInterceptor>;
 
 type Transport = Pick<HttpSharedOptions, 'redirect' | 'dispatcher'>;
@@ -348,9 +350,9 @@ export class HttpClient {
   private resolveInterceptors(): Promise<HttpClientInterceptorFn[]> {
     this.interceptorFns ??= Promise.all(
       (this.config.interceptors ?? []).map(
-        async (entry: HttpClientInterceptorLike) => {
+        async (entry: HttpClientInterceptorLike, index: number) => {
           if (isInterceptorClass(entry)) {
-            const instance = await this.resolveInterceptor(entry);
+            const instance = await this.resolveInterceptor(entry, index);
             return instance.intercept.bind(instance);
           }
           if (typeof entry === 'function')
@@ -379,8 +381,11 @@ export function createHttpClient(
 /**
  * Resolves the client's interceptors now instead of on the first request.
  * `HttpClientModule` calls it from `onModuleInit`, so a class interceptor
- * whose dependencies can't be resolved fails the bootstrap.
+ * whose dependencies can't be resolved fails the bootstrap. Drops what a
+ * request sent during startup resolved: Nest may not have constructed the
+ * provider yet, and returns an object whose constructor never ran.
  */
 export async function initHttpClient(client: HttpClient): Promise<void> {
+  client['interceptorFns'] = undefined;
   await client['resolveInterceptors']();
 }

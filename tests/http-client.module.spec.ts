@@ -166,6 +166,117 @@ describe('HttpClientModule', () => {
     expect(res.data.headers.authorization).toBe('Bearer token-1');
   });
 
+  it('uses the constructed interceptor after startup when its own dependency sent a request through the client', async () => {
+    class ApiToken {
+      constructor(readonly value: string) {}
+    }
+
+    @Injectable()
+    class ApiTokenInterceptor implements HttpClientInterceptor {
+      constructor(private readonly token: ApiToken) {}
+      intercept(req: HttpRequest, next: HttpHandler) {
+        if (req.url.pathname !== '/token')
+          req.headers.set('authorization', `Bearer ${this.token.value}`);
+        return next(req);
+      }
+    }
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        HttpClientModule.register({
+          baseUrl: server.url,
+          interceptors: [ApiTokenInterceptor],
+        }),
+      ],
+      providers: [
+        ApiTokenInterceptor,
+        {
+          provide: ApiToken,
+          inject: [HttpClient],
+          useFactory: async (http: HttpClient) =>
+            new ApiToken((await http.get<Echo>('/token')).data.url),
+        },
+      ],
+    }).compile();
+    await moduleRef.init();
+
+    const res = await moduleRef.get(HttpClient).get<Echo>('/');
+    expect(res.data.headers.authorization).toBe('Bearer /token');
+  });
+
+  it('keeps an interceptor it created for a request sent during startup', async () => {
+    let created = 0;
+
+    @Injectable()
+    class CountingInterceptor implements HttpClientInterceptor {
+      private readonly id = String(++created);
+      intercept(req: HttpRequest, next: HttpHandler) {
+        req.headers.append('x-interceptor', this.id);
+        return next(req);
+      }
+    }
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        HttpClientModule.register({
+          baseUrl: server.url,
+          interceptors: [CountingInterceptor, CountingInterceptor],
+        }),
+      ],
+      providers: [
+        {
+          provide: 'STARTUP',
+          inject: [HttpClient],
+          useFactory: async (http: HttpClient) =>
+            (await http.get<Echo>('/')).data.headers['x-interceptor'],
+        },
+      ],
+    }).compile();
+    await moduleRef.init();
+
+    const res = await moduleRef.get(HttpClient).get<Echo>('/');
+    expect(moduleRef.get('STARTUP')).toBe('1, 2');
+    expect(res.data.headers['x-interceptor']).toBe('1, 2');
+    expect(created).toBe(2);
+  });
+
+  it('creates an interceptor again when it could not be created during startup', async () => {
+    let attempts = 0;
+
+    @Injectable()
+    class FlakyInterceptor implements HttpClientInterceptor {
+      constructor() {
+        if (++attempts === 1) throw new Error('not ready');
+      }
+      intercept(req: HttpRequest, next: HttpHandler) {
+        req.headers.set('x-interceptor', String(attempts));
+        return next(req);
+      }
+    }
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        HttpClientModule.register({
+          baseUrl: server.url,
+          interceptors: [FlakyInterceptor],
+        }),
+      ],
+      providers: [
+        {
+          provide: 'STARTUP',
+          inject: [HttpClient],
+          useFactory: (http: HttpClient) =>
+            http.get('/').catch((error: Error) => error.message),
+        },
+      ],
+    }).compile();
+    await moduleRef.init();
+
+    const res = await moduleRef.get(HttpClient).get<Echo>('/');
+    expect(moduleRef.get('STARTUP')).toBe('not ready');
+    expect(res.data.headers['x-interceptor']).toBe('2');
+  });
+
   it('applies forRoot() defaults to every client; global interceptors run first', async () => {
     const order: string[] = [];
     const moduleRef = await Test.createTestingModule({
